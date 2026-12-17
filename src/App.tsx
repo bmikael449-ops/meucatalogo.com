@@ -8,10 +8,11 @@ type CartLine = { product: Product; qty: number; variant: string };
 const money = (v:number) => v.toLocaleString("pt-BR",{style:"currency",currency:"BRL"});
 const slugify = (s:string) => s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/[^a-z0-9]+/g,"-").replace(/(^-|-$)/g,"");
 const blankProduct = (): Partial<Product> => ({name:"",slug:"",description:"",price:0,image_url:"",variants:[],stock:0,featured:false,active:true});
+const isUuid = (value:string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
 
 export default function App() {
- const [products,setProducts] = useState<Product[]>(demoProducts);
- const [categories,setCategories] = useState<Category[]>(demoCategories);
+ const [products,setProducts] = useState<Product[]>(hasSupabase ? [] : demoProducts);
+ const [categories,setCategories] = useState<Category[]>(hasSupabase ? [] : demoCategories);
  const [settings,setSettings] = useState<Settings>(demoSettings);
  const [loading,setLoading] = useState(true);
  const [query,setQuery] = useState("");
@@ -42,7 +43,7 @@ export default function App() {
     supabase.from("store_settings").select("*").eq("id",1).maybeSingle(),
     supabase.auth.getSession()
    ]);
-   if(ps) setProducts(ps as Product[]); if(cs?.length) setCategories(cs as Category[]); if(ss) setSettings(ss as Settings); setSession(se); setLoading(false);
+   if(ps) setProducts(ps as Product[]); if(cs) setCategories(cs as Category[]); if(ss) setSettings(ss as Settings); setSession(se); setLoading(false);
    supabase.auth.onAuthStateChange((_e,s)=>setSession(s));
   })(); },[]);
  const visible = useMemo(()=>products.filter(p=>p.active && (category==="Todas" || p.category?.name===category || categories.find(c=>c.id===p.category_id)?.name===category) && (p.name+" "+p.description).toLowerCase().includes(query.toLowerCase())).sort((a,b)=>sort==="price-low"?a.price-b.price:sort==="price-high"?b.price-a.price:sort==="name"?a.name.localeCompare(b.name):Number(b.featured)-Number(a.featured)),[products,category,query,sort,categories]);
@@ -55,12 +56,37 @@ export default function App() {
  const login=async(e:FormEvent)=>{e.preventDefault();if(!supabase){setLoginError("Configure o Supabase para habilitar o painel.");return;}const {error}=await supabase.auth.signInWithPassword({email:loginEmail,password:loginPass});if(error)setLoginError(error.message);else setLoginError("");};
  const logout=async()=>{await supabase?.auth.signOut();setSession(null);};
  const refresh=async()=>{if(!supabase)return;const [{data:ps},{data:cs},{data:ss}]=await Promise.all([supabase.from("products").select("*,category:categories(*)").order("created_at",{ascending:false}),supabase.from("categories").select("*").order("sort_order"),supabase.from("store_settings").select("*").eq("id",1).maybeSingle()]);if(ps)setProducts(ps as Product[]);if(cs)setCategories(cs);if(ss)setSettings(ss);};
- const saveProduct=async(e:FormEvent)=>{e.preventDefault();if(!supabase||!editing)return;setSaving(true);const payload={...editing,slug:editing.slug||slugify(editing.name||"produto"),price:Number(editing.price||0),stock:Number(editing.stock||0),variants:Array.isArray(editing.variants)?editing.variants:[]};const {id,...rest}=payload as Product;const result=id?await supabase.from("products").update(rest).eq("id",id):await supabase.from("products").insert(rest);setSaving(false);if(result.error){setNotice(result.error.message);return;}setEditing(null);await refresh();setNotice("Produto salvo com sucesso.");};
+ const saveProduct=async(e:FormEvent)=>{
+  e.preventDefault();
+  if(!supabase||!editing)return;
+  setSaving(true);
+  const payload={
+   name:String(editing.name||"").trim(),
+   slug:String(editing.slug||slugify(editing.name||"produto")).trim(),
+   description:String(editing.description||""),
+   price:Number(editing.price||0),
+   compare_at_price:editing.compare_at_price==null?null:Number(editing.compare_at_price),
+   image_url:String(editing.image_url||""),
+   images:Array.isArray(editing.images)?editing.images:[],
+   category_id:editing.category_id||null,
+   variants:Array.isArray(editing.variants)?editing.variants:[],
+   stock:Number(editing.stock||0),
+   featured:Boolean(editing.featured),
+   active:editing.active!==false,
+   updated_at:new Date().toISOString()
+  };
+  const result=editing.id
+   ?await supabase.from("products").update(payload).eq("id",editing.id)
+   :await supabase.from("products").insert(payload);
+  setSaving(false);
+  if(result.error){setNotice(result.error.message);return;}
+  setEditing(null);await refresh();setNotice("Produto salvo com sucesso.");
+ };
  const uploadImage=async(file?:File)=>{if(!file||!supabase)return;const ext=file.name.split(".").pop()||"jpg";const path=`${Date.now()}-${slugify(file.name)}.${ext}`;const {error}=await supabase.storage.from("product-images").upload(path,file,{upsert:true});if(error){setNotice(error.message);return;}const {data}=supabase.storage.from("product-images").getPublicUrl(path);setEditing(p=>({...p,image_url:data.publicUrl}));};
- const deleteProduct=async(id:string)=>{if(!supabase||!confirm("Excluir este produto?"))return;const {error}=await supabase.from("products").delete().eq("id",id);if(error)setNotice(error.message);else{await refresh();setNotice("Produto excluído.");}};
+ const deleteProduct=async(id:string)=>{if(!supabase||!isUuid(id)){setNotice("Este produto é apenas de demonstração e não existe no banco de dados.");return;}if(!confirm("Excluir este produto?"))return;const {error}=await supabase.from("products").delete().eq("id",id);if(error)setNotice(error.message);else{await refresh();setNotice("Produto excluído.");}};
  const saveSettings=async(e:FormEvent)=>{e.preventDefault();if(!supabase)return;const {error}=await supabase.from("store_settings").upsert({...settings,id:1});setNotice(error?error.message:"Configurações salvas.");};
  const addCategory=async(e:FormEvent)=>{e.preventDefault();if(!supabase||!categoryName.trim())return;const {error}=await supabase.from("categories").insert({name:categoryName,slug:slugify(categoryName),sort_order:categories.length+1});setNotice(error?error.message:"Categoria criada.");setCategoryName("");await refresh();};
- const deleteCategory=async(id:string)=>{if(!supabase||!confirm("Excluir categoria?"))return;await supabase.from("categories").delete().eq("id",id);await refresh();};
+ const deleteCategory=async(id:string)=>{if(!supabase||!isUuid(id)){setNotice("Esta categoria é apenas de demonstração e não existe no banco de dados.");return;}if(!confirm("Excluir categoria?"))return;await supabase.from("categories").delete().eq("id",id);await refresh();};
  if(admin){
   return <div className="admin-shell"><aside className="admin-side"><div className="brand admin-brand" onClick={goStore}>ANNA<span> BOLSAS & ACESSÓRIOS</span></div><p className="eyebrow">ADMINISTRAÇÃO</p><button className={adminTab==="products"?"side-link active":"side-link"} onClick={()=>setAdminTab("products")}><Package size={17}/> Produtos</button><button className={adminTab==="categories"?"side-link active":"side-link"} onClick={()=>setAdminTab("categories")}><Menu size={17}/> Categorias</button><button className={adminTab==="settings"?"side-link active":"side-link"} onClick={()=>setAdminTab("settings")}><SettingsIcon size={17}/> Configurações</button><div className="side-bottom"><button className="side-link" onClick={goStore}>← Ver loja</button>{session&&<button className="side-link" onClick={logout}><LogOut size={17}/> Sair</button>}</div></aside>
    <main className="admin-main">{!session?<div className="login-wrap"><div className="login-card"><div className="brand">ANNA<span> ADMIN</span></div><h1>Acesse seu painel</h1><p>Entre com seu usuário administrador.</p><form onSubmit={login}><label>E-mail<input type="email" required value={loginEmail} onChange={e=>setLoginEmail(e.target.value)}/></label><label>Senha<input type="password" required value={loginPass} onChange={e=>setLoginPass(e.target.value)}/></label>{loginError&&<p className="error">{loginError}</p>}<button className="btn primary full">Entrar</button></form>{!hasSupabase&&<p className="hint">Configure as variáveis do Supabase para habilitar o acesso.</p>}</div></div>:<>
